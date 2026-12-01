@@ -147,5 +147,125 @@ def send_monitor_notification():
     except Exception as e:
         print(f"[ERROR] メール送信エラー: {e}")
 
+
+def send_youtube_monitor_notification():
+    """YouTubeの検知結果をメール通知し、notifications_yに記録する。"""
+    conn = None
+
+    try:
+        conn = get_db_connection()
+
+        with conn.cursor(
+            cursor_factory=psycopg2.extras.RealDictCursor
+        ) as cur:
+            cur.execute(
+                """
+                SELECT
+                    r.result_id,
+                    r.monitor_id,
+                    r.user_id,
+                    r.video_title,
+                    r.video_description,
+                    r.channel_title,
+                    r.video_url,
+                    r.published_at,
+                    r.view_count,
+                    r.like_count,
+                    r.comment_count,
+                    r.detected_at,
+                    s.monitor_name,
+                    s.notify_email
+                FROM monitor_results_y AS r
+                INNER JOIN monitor_settings_y AS s
+                    ON r.monitor_id = s.monitor_id
+                    AND r.user_id = s.user_id
+                WHERE r.detected_at >= NOW() - INTERVAL '1 day'
+                ORDER BY r.result_id ASC
+                """
+            )
+            results = cur.fetchall()
+
+            if not results:
+                print("monitor_results_y が0件（通知対象なし）")
+                return
+
+            for row in results:
+                cur.execute(
+                    """
+                    SELECT 1
+                    FROM notifications_y
+                    WHERE user_id = %s
+                      AND monitor_id = %s
+                      AND result_id = %s
+                    LIMIT 1
+                    """,
+                    (row["user_id"], row["monitor_id"], row["result_id"])
+                )
+                if cur.fetchone():
+                    print(
+                        f"YouTube result_id={row['result_id']} は既に通知済みです。"
+                    )
+                    continue
+
+                if not row["notify_email"]:
+                    print(
+                        f"YouTube monitor_id={row['monitor_id']} の "
+                        "notify_email が未設定です。"
+                    )
+                    continue
+
+                subject = f"YouTube自動検索・通知システム {row['monitor_name']}"
+                body = (
+                    f"モニター「{row['monitor_name']}」で条件に合う動画が見つかりました。\n"
+                    f"\n"
+                    f"■ チャンネル\n{row['channel_title'] or '不明'}\n"
+                    f"\n"
+                    f"■ 動画タイトル\n{row['video_title'] or 'タイトル不明'}\n"
+                    f"\n"
+                    f"■ 動画説明\n{row['video_description'] or '説明なし'}\n"
+                    f"\n"
+                    f"■ 動画リンク\n{row['video_url'] or '取得できませんでした'}\n"
+                    f"\n"
+                    f"■ 投稿日時\n{row['published_at'] or '取得できませんでした'}\n"
+                    f"\n"
+                    f"■ 再生回数\n{row['view_count'] if row['view_count'] is not None else '取得できませんでした'}\n"
+                    f"\n"
+                    f"■ 高評価数\n{row['like_count'] if row['like_count'] is not None else '取得できませんでした'}\n"
+                    f"\n"
+                    f"■ コメント数\n{row['comment_count'] if row['comment_count'] is not None else '取得できませんでした'}\n"
+                    f"\n"
+                    f"■ 検知日時\n{row['detected_at']}\n"
+                    f"\n"
+                    f"本メールは自動送信されています。"
+                )
+
+                send_email(row["notify_email"], subject, body)
+
+                cur.execute(
+                    """
+                    INSERT INTO notifications_y (user_id, monitor_id, result_id, email)
+                    VALUES (%s, %s, %s, %s)
+                    """,
+                    (
+                        row["user_id"],
+                        row["monitor_id"],
+                        row["result_id"],
+                        row["notify_email"]
+                    )
+                )
+                conn.commit()
+                print(
+                    f"YouTube通知履歴登録完了 result_id={row['result_id']}"
+                )
+
+    except Exception as e:
+        print(f"[ERROR] YouTubeメール送信エラー: {e}")
+
+    finally:
+        if conn:
+            conn.close()
+
+
 if __name__ == "__main__":
     send_monitor_notification()
+    send_youtube_monitor_notification()
